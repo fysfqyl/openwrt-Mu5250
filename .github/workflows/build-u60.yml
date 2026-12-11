@@ -11,6 +11,13 @@ on:
           - disable_all   # 彻底禁用整个 openclash_custom_overwrite.sh（推荐）
           - disable_dns   # 仅禁用 DNS 覆写，保留测速域名 fake-ip-filter 优化
           - keep_upstream # 保持上游原样
+      tcp_buffer_mode:
+        description: "TCP 缓冲区上限调优方式（优化透明代理/YouTube 单流速度）"
+        type: choice
+        default: "relaxed"
+        options:
+          - relaxed       # 放宽 TCP 缓冲区（rmem 6MB / wmem 2MB / max 8MB，推荐）
+          - keep_upstream # 保持上游原样（rmem 768KB / wmem 256KB）
 
 jobs:
   build:
@@ -95,6 +102,37 @@ jobs:
           sh -n rootfs-overlay/usr/share/openclash/backup/openclash_custom_overwrite.sh
           echo "=== Patched openclash_custom_overwrite.sh ==="
           cat rootfs-overlay/etc/openclash/custom/openclash_custom_overwrite.sh
+
+      - name: Relax TCP buffer limits in u60-perf-tune.sh
+        if: ${{ inputs.tcp_buffer_mode != 'keep_upstream' }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, sys
+
+          target = pathlib.Path("rootfs-overlay/usr/libexec/u60-perf-tune.sh")
+          txt = target.read_text(encoding="utf-8")
+
+          replacements = [
+              ("sysctl -qw net.core.rmem_max=4194304", "sysctl -qw net.core.rmem_max=8388608"),
+              ("sysctl -qw net.core.wmem_max=4194304", "sysctl -qw net.core.wmem_max=8388608"),
+              ('sysctl -qw "net.ipv4.tcp_rmem=4096 87380 786432"', 'sysctl -qw "net.ipv4.tcp_rmem=4096 131072 6291456"'),
+              ('sysctl -qw "net.ipv4.tcp_wmem=4096 32768 262144"', 'sysctl -qw "net.ipv4.tcp_wmem=4096 131072 2097152"'),
+              ("sysctl -qw net.ipv4.tcp_limit_output_bytes=131072", "sysctl -qw net.ipv4.tcp_limit_output_bytes=262144"),
+              ("sysctl -qw net.ipv4.tcp_notsent_lowat=16384", "sysctl -qw net.ipv4.tcp_notsent_lowat=131072"),
+          ]
+
+          for old, new in replacements:
+              if old not in txt:
+                  sys.exit(f"ERROR: expected line not found in {target} (upstream changed): {old}")
+              txt = txt.replace(old, new, 1)
+
+          target.write_text(txt, encoding="utf-8")
+          os.chmod(target, 0o755)
+          PY
+
+          sh -n rootfs-overlay/usr/libexec/u60-perf-tune.sh
+          echo "=== Patched TCP buffer limits in u60-perf-tune.sh ==="
+          grep -nE "rmem_max|wmem_max|tcp_rmem|tcp_wmem|tcp_limit_output_bytes|tcp_notsent_lowat" rootfs-overlay/usr/libexec/u60-perf-tune.sh
 
       - name: Run full source build
         run: ./scripts/build-from-source.sh
