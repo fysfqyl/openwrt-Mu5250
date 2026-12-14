@@ -1,0 +1,349 @@
+name: 构建 ZTE U60 Pro OpenWrt 固件
+
+on:
+  workflow_dispatch:
+    inputs:
+      openclash_overwrite_mode:
+        description: 'OpenClash 自定义覆写脚本 (openclash_custom_overwrite.sh)'
+        required: true
+        type: choice
+        default: 'disable_all - 彻底禁用整个 openclash_custom_overwrite.sh'
+        options:
+          - 'disable_all - 彻底禁用整个 openclash_custom_overwrite.sh'
+          - 'no_dns_keep_filter - 仅禁用 DNS 覆写，保留测速域名 fake-ip-filter 优化'
+          - 'upstream - 保持上游原样'
+      tcp_buffer_mode:
+        description: 'TCP 缓冲区上限选项'
+        required: true
+        type: choice
+        default: 'relaxed_6m_2m_8m - 放宽上限 (rmem 6MB / wmem 2MB / max 8MB)'
+        options:
+          - 'relaxed_6m_2m_8m - 放宽上限 (rmem 6MB / wmem 2MB / max 8MB)'
+          - 'stock_unlimited - 解除所有限制到原厂'
+          - 'upstream - 保持上游原样'
+      publish_release:
+        description: '是否自动发布产物到 GitHub Release（同时自动写入在线安装直链）'
+        required: false
+        type: boolean
+        default: true
+      release_tag:
+        description: '自定义 Release 标签（留空自动生成，如 build-YYYYMMDD-shortsha）'
+        required: false
+        type: string
+        default: ''
+      enable_cache:
+        description: '是否启用源码下载缓存（加速后续构建）'
+        required: false
+        type: boolean
+        default: true
+      mihomo_version:
+        description: '自定义内置 Mihomo 内核版本（例如 v1.19.34，留空使用上游默认）'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: 编译并打包 U60 Pro OpenWrt
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+
+    steps:
+      - name: 检出仓库源码
+        uses: actions/checkout@v4
+
+      - name: 解析构建参数与版本信息
+        id: meta
+        env:
+          RAW_OC_MODE: ${{ inputs.openclash_overwrite_mode }}
+          RAW_TCP_MODE: ${{ inputs.tcp_buffer_mode }}
+          PUBLISH_RELEASE: ${{ inputs.publish_release }}
+          CUSTOM_TAG: ${{ inputs.release_tag }}
+          CUSTOM_MIHOMO_VER: ${{ inputs.mihomo_version }}
+          GITHUB_REPO: ${{ github.repository }}
+          GITHUB_SHA_FULL: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          # 提取选项键名（空白符之前的前缀）
+          OC_MODE="${RAW_OC_MODE%% *}"
+          TCP_MODE="${RAW_TCP_MODE%% *}"
+
+          # 从上游构建脚本动态读取 OpenWrt 标签，确保同步上游后自动适配
+          OPENWRT_TAG="$(python3 -c 'import pathlib, re; m = re.search(r"^OPENWRT_TAG=\"\$\{OPENWRT_TAG:-([^}]+)\}\"", pathlib.Path("scripts/build-from-source.sh").read_text(encoding="utf-8"), re.M); print(m.group(1) if m else "v25.12.6")')"
+
+          SHORT_SHA="${GITHUB_SHA_FULL:0:7}"
+          BUILD_DATE="$(TZ=Asia/Shanghai date +%Y%m%d-%H%M)"
+
+          # 清理自定义标签首尾空白；留空则自动生成唯一标签
+          CLEAN_TAG="$(printf '%s' "$CUSTOM_TAG" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          if [ -n "$CLEAN_TAG" ]; then
+            RELEASE_TAG="$CLEAN_TAG"
+          else
+            RELEASE_TAG="build-${BUILD_DATE}-${SHORT_SHA}"
+          fi
+
+          # 发布到 Release 时将下载直链写入 u60-install.sh；否则保持局域网默认地址
+          if [ "$PUBLISH_RELEASE" = "true" ]; then
+            BASE_URL="https://github.com/${GITHUB_REPO}/releases/download/${RELEASE_TAG}"
+          else
+            BASE_URL="http://192.168.0.2:8000"
+          fi
+
+          CLEAN_MIHOMO="$(printf '%s' "$CUSTOM_MIHOMO_VER" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          ARTIFACT_NAME="u60pro-openwrt-${OPENWRT_TAG}-oc_${OC_MODE}-tcp_${TCP_MODE}-${SHORT_SHA}"
+
+          {
+            echo "openclash_mode=${OC_MODE}"
+            echo "tcp_mode=${TCP_MODE}"
+            echo "openwrt_tag=${OPENWRT_TAG}"
+            echo "short_sha=${SHORT_SHA}"
+            echo "build_date=${BUILD_DATE}"
+            echo "release_tag=${RELEASE_TAG}"
+            echo "base_url=${BASE_URL}"
+            echo "mihomo_ver=${CLEAN_MIHOMO}"
+            echo "artifact_name=${ARTIFACT_NAME}"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "OpenWrt 标签       : ${OPENWRT_TAG}"
+          echo "OpenClash 覆写模式 : ${RAW_OC_MODE}"
+          echo "TCP 缓冲区模式     : ${RAW_TCP_MODE}"
+          echo "Release 标签       : ${RELEASE_TAG} (发布=${PUBLISH_RELEASE})"
+          echo "安装脚本默认直链   : ${BASE_URL}"
+          echo "Mihomo 内核版本    : ${CLEAN_MIHOMO:-使用上游默认}"
+
+      - name: 释放 Runner 磁盘空间（确保 >= 40 GB 可用）
+        run: |
+          set -euo pipefail
+          echo "=== 清理前磁盘空间 ==="
+          df -h /
+
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/share/swift \
+            /usr/local/share/boost \
+            /usr/local/share/powershell \
+            /usr/share/miniconda \
+            /usr/local/.ghcup || true
+          docker image prune -af >/dev/null 2>&1 || true
+          sudo apt-get clean || true
+
+          echo "=== 清理后磁盘空间 ==="
+          df -h /
+
+      - name: 安装 OpenWrt 编译依赖
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
+            gettext git libncurses-dev libssl-dev python3 python3-setuptools \
+            python3-pyelftools rsync swig unzip zlib1g-dev file wget curl \
+            xz-utils pkg-config libelf-dev zstd time xsltproc jq bc cpio
+
+      - name: 应用自定义构建选项（OpenClash 覆写与 TCP 缓冲区）
+        env:
+          OC_MODE: ${{ steps.meta.outputs.openclash_mode }}
+          TCP_MODE: ${{ steps.meta.outputs.tcp_mode }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/apply-custom-options.py apply \
+            --repo-root "$GITHUB_WORKSPACE" \
+            --openclash-mode "$OC_MODE" \
+            --tcp-mode "$TCP_MODE"
+
+      - name: 恢复源码包下载缓存
+        if: ${{ inputs.enable_cache }}
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/cache/dl
+            build/cache/openwrt-dl
+          key: u60-dl-${{ steps.meta.outputs.openwrt_tag }}-${{ hashFiles('configs/u60-b31-stage5.config', 'scripts/build-from-source.sh') }}
+          restore-keys: |
+            u60-dl-${{ steps.meta.outputs.openwrt_tag }}-
+            u60-dl-
+
+      - name: 准备 OpenWrt 源码树并挂载下载缓存
+        env:
+          OPENWRT_TAG: ${{ steps.meta.outputs.openwrt_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/cache/dl build/cache/openwrt-dl build/work
+          if [ ! -d build/work/openwrt/.git ]; then
+            rm -rf build/work/openwrt
+            git clone --depth 1 -b "$OPENWRT_TAG" https://github.com/openwrt/openwrt.git build/work/openwrt
+          fi
+          rm -rf build/work/openwrt/dl
+          ln -sfn "$PWD/build/cache/openwrt-dl" build/work/openwrt/dl
+
+      - name: 从源码完整编译并打包固件
+        env:
+          BASE_URL: ${{ steps.meta.outputs.base_url }}
+          MIHOMO_VER_INPUT: ${{ steps.meta.outputs.mihomo_ver }}
+        run: |
+          set -euo pipefail
+          chmod +x scripts/build-from-source.sh
+          if [ -n "$MIHOMO_VER_INPUT" ]; then
+            export MIHOMO_VER="$MIHOMO_VER_INPUT"
+          fi
+          ./scripts/build-from-source.sh --base-url "$BASE_URL"
+
+      - name: 校验产物完整性与自定义选项生效结果
+        id: verify
+        env:
+          OC_MODE: ${{ steps.meta.outputs.openclash_mode }}
+          TCP_MODE: ${{ steps.meta.outputs.tcp_mode }}
+        run: |
+          set -euo pipefail
+          ls -lh dist/
+
+          TAR_FILE="$(ls -1 dist/u60pro-openwrt-*-universal.tar.gz | head -n 1)"
+          SHA_FILE="${TAR_FILE}.sha256"
+          INSTALL_SH="dist/u60-install.sh"
+
+          [ -f "$TAR_FILE" ] && [ -f "$SHA_FILE" ] && [ -f "$INSTALL_SH" ]
+
+          # 校验 SHA256 与安装脚本语法
+          (cd dist && sha256sum -c "$(basename "$SHA_FILE")")
+          sh -n "$INSTALL_SH"
+
+          # 解包抽检最终归档中的 OpenClash 与 TCP 配置
+          python3 .github/scripts/apply-custom-options.py verify-dist \
+            --tarball "$TAR_FILE" \
+            --openclash-mode "$OC_MODE" \
+            --tcp-mode "$TCP_MODE"
+
+          SHA256_VAL="$(awk '{print $1}' "$SHA_FILE")"
+          TAR_SIZE="$(du -h "$TAR_FILE" | awk '{print $1}')"
+          TAR_BASENAME="$(basename "$TAR_FILE")"
+
+          {
+            echo "tar_file=${TAR_FILE}"
+            echo "tar_basename=${TAR_BASENAME}"
+            echo "tar_size=${TAR_SIZE}"
+            echo "sha_file=${SHA_FILE}"
+            echo "sha256=${SHA256_VAL}"
+            echo "install_sh=${INSTALL_SH}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: 上传构建产物至 Workflow Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.artifact_name }}
+          path: |
+            dist/u60pro-openwrt-*-universal.tar.gz
+            dist/u60pro-openwrt-*-universal.tar.gz.sha256
+            dist/u60-install.sh
+          retention-days: 14
+
+      - name: 生成发布说明与构建摘要
+        env:
+          RAW_OC_MODE: ${{ inputs.openclash_overwrite_mode }}
+          RAW_TCP_MODE: ${{ inputs.tcp_buffer_mode }}
+          OC_MODE: ${{ steps.meta.outputs.openclash_mode }}
+          TCP_MODE: ${{ steps.meta.outputs.tcp_mode }}
+          OPENWRT_TAG: ${{ steps.meta.outputs.openwrt_tag }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
+          BUILD_DATE: ${{ steps.meta.outputs.build_date }}
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+          BASE_URL: ${{ steps.meta.outputs.base_url }}
+          TAR_BASENAME: ${{ steps.verify.outputs.tar_basename }}
+          TAR_SIZE: ${{ steps.verify.outputs.tar_size }}
+          SHA256_VAL: ${{ steps.verify.outputs.sha256 }}
+          PUBLISH_RELEASE: ${{ inputs.publish_release }}
+          GITHUB_REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib
+
+          tcp_mode = os.environ["TCP_MODE"]
+          tcp_detail_map = {
+              "relaxed_6m_2m_8m": "`rmem_max=8MB / wmem_max=8MB / tcp_rmem=4096 131072 6MB / tcp_wmem=4096 65536 2MB / tcp_limit_output_bytes=256KB / tcp_notsent_lowat=128KB`",
+              "stock_unlimited": "已移除 `u60-perf-tune.sh` 与 `99-u60-perf.conf` 中的 8 项 TCP/Socket 缓冲区限制，100% 沿用中兴原厂内核配置",
+              "upstream": "保持上游原样（`rmem_max=4MB / tcp_rmem=768KB / tcp_wmem=256KB / tcp_notsent_lowat=16KB`）",
+          }
+          tcp_detail = tcp_detail_map.get(tcp_mode, tcp_mode)
+
+          publish_release = os.environ["PUBLISH_RELEASE"] == "true"
+          base_url = os.environ["BASE_URL"]
+          tar_basename = os.environ["TAR_BASENAME"]
+
+          if publish_release:
+              install_section = (
+                  "### WebSSH 一键在线安装 / 保留配置升级\n\n"
+                  "```sh\n"
+                  f'wget -qO- "{base_url}/u60-install.sh" | sh\n'
+                  "```\n\n"
+                  "*(若 GitHub 直连较慢，可先将产物下载并传入设备 `/data/` 目录后执行离线安装：)*\n\n"
+                  "```sh\n"
+                  f"sh /data/u60-install.sh --file /data/{tar_basename}\n"
+                  "```\n"
+              )
+          else:
+              install_section = (
+                  "### 离线 / 局域网安装说明\n\n"
+                  "本次构建未发布 GitHub Release，请从 Workflow Artifacts 下载产物后在电脑启动临时 HTTP 服务：\n\n"
+                  "```sh\n"
+                  "python3 -m http.server 8000\n"
+                  "```\n\n"
+                  "然后在 U60 Pro WebSSH 中执行（将 IP 替换为电脑局域网地址）：\n\n"
+                  "```sh\n"
+                  'U="http://192.168.0.x:8000" && wget -qO- "$U/u60-install.sh" | sh -s -- --base-url "$U"\n'
+                  "```\n"
+              )
+
+          notes = (
+              "## ZTE U60 Pro (MU5250) OpenWrt 自定义构建\n\n"
+              "| 构建项 | 配置值 |\n"
+              "| :--- | :--- |\n"
+              f"| **OpenWrt 基线** | `{os.environ['OPENWRT_TAG']}` |\n"
+              f"| **源码提交** | `{os.environ['SHORT_SHA']}` |\n"
+              f"| **构建时间 (UTC+8)** | `{os.environ['BUILD_DATE']}` |\n"
+              f"| **OpenClash 自定义覆写脚本** | {os.environ['RAW_OC_MODE']} |\n"
+              f"| **TCP 缓冲区上限选项** | {os.environ['RAW_TCP_MODE']} |\n"
+              f"| **TCP 参数详情** | {tcp_detail} |\n"
+              f"| **归档体积** | `{os.environ['TAR_SIZE']}` |\n"
+              f"| **SHA256** | `{os.environ['SHA256_VAL']}` |\n\n"
+              f"{install_section}"
+          )
+
+          pathlib.Path("/tmp/release-notes.md").write_text(notes, encoding="utf-8")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as sf:
+              sf.write(notes + "\n")
+          PY
+
+      - name: 发布至 GitHub Release
+        if: ${{ inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+          OPENWRT_TAG: ${{ steps.meta.outputs.openwrt_tag }}
+          OC_MODE: ${{ steps.meta.outputs.openclash_mode }}
+          TCP_MODE: ${{ steps.meta.outputs.tcp_mode }}
+          TAR_FILE: ${{ steps.verify.outputs.tar_file }}
+          SHA_FILE: ${{ steps.verify.outputs.sha_file }}
+          INSTALL_SH: ${{ steps.verify.outputs.install_sh }}
+        run: |
+          set -euo pipefail
+          TITLE="U60 Pro OpenWrt ${OPENWRT_TAG} (${RELEASE_TAG})"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$TAR_FILE" "$SHA_FILE" "$INSTALL_SH" --clobber
+            gh release edit "$RELEASE_TAG" --title "$TITLE" --notes-file /tmp/release-notes.md
+          else
+            gh release create "$RELEASE_TAG" "$TAR_FILE" "$SHA_FILE" "$INSTALL_SH" \
+              --title "$TITLE" \
+              --notes-file /tmp/release-notes.md
+          fi
+
+      - name: 失败时输出磁盘空间诊断
+        if: failure()
+        run: |
+          df -h
+          ls -lh dist/ 2>/dev/null || true
