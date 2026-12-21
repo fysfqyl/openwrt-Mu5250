@@ -110,13 +110,47 @@ if [ "$BINS_ONLY" = "0" ]; then
     if [ ! -d package/luci-theme-argon ]; then
         git clone --depth 1 https://github.com/jerrykuku/luci-theme-argon.git package/luci-theme-argon
     fi
+    # 强制使用 vernesong/OpenClash dev 分支原版源码，不保留仓库定制覆盖
+    OC_BRANCH="${OPENCLASH_BRANCH:-dev}"
+    if [ -d package/openclash/.git ]; then
+        _cur_oc_br="$(git -C package/openclash rev-parse --abbrev-ref HEAD 2>/dev/null || echo '')"
+        if [ "$_cur_oc_br" != "$OC_BRANCH" ]; then
+            rm -rf package/openclash
+        fi
+    fi
     if [ ! -d package/openclash/luci-app-openclash ] && [ ! -d package/luci-app-openclash ]; then
-        if git clone --depth 1 --filter=blob:none --sparse https://github.com/vernesong/OpenClash.git package/openclash; then
+        if git clone --depth 1 -b "$OC_BRANCH" --filter=blob:none --sparse https://github.com/vernesong/OpenClash.git package/openclash; then
             git -C package/openclash sparse-checkout set luci-app-openclash
         else
             rm -rf package/openclash
-            git clone --depth 1 https://github.com/vernesong/OpenClash.git package/openclash
+            git clone --depth 1 -b "$OC_BRANCH" https://github.com/vernesong/OpenClash.git package/openclash
         fi
+    fi
+    # 写入用户指定的 MetaCubeX GEO 下载地址与 dev 分支标识（所有 config_overwrite 保持关闭）
+    OC_CFG="package/openclash/luci-app-openclash/root/etc/config/openclash"
+    if [ -f "$OC_CFG" ]; then
+        python3 - "$OC_CFG" "$OC_BRANCH" <<'PYEOF'
+import pathlib, re, sys
+cfg_path = pathlib.Path(sys.argv[1])
+branch = sys.argv[2]
+txt = cfg_path.read_text(encoding="utf-8")
+updates = {
+    "release_branch": branch,
+    "core_version": "linux-arm64",
+    "core_type": "Meta",
+    "geo_custom_url": "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb",
+    "geoip_custom_url": "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat",
+    "geosite_custom_url": "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat",
+    "geoasn_custom_url": "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/GeoLite2-ASN.mmdb",
+}
+for k, v in updates.items():
+    pat = rf"(option\s+{re.escape(k)}\s+)'[^']*'"
+    if re.search(pat, txt):
+        txt = re.sub(pat, rf"\g<1>'{v}'", txt)
+    else:
+        txt = re.sub(r"(config openclash 'config'\n)", rf"\g<1>\toption {k} '{v}'\n", txt, count=1)
+cfg_path.write_text(txt, encoding="utf-8")
+PYEOF
     fi
 
     # Inject PR_SET_CHILD_SUBREAPER patch into procd for single-userspace namespace takeover
@@ -127,6 +161,9 @@ if [ "$BINS_ONLY" = "0" ]; then
     fi
 
     cp -f "$REPO_ROOT/configs/u60-b31-stage5.config" .config
+    # 避免 OpenWrt 构建期重复拉取 vernesong core，改由 Step 3 预置 MetaCubeX/mihomo 最新正式版
+    sed -i '/^CONFIG_LUCI_APP_OPENCLASH_INCLUDE_CORE=/d' .config
+    echo '# CONFIG_LUCI_APP_OPENCLASH_INCLUDE_CORE is not set' >> .config
     make defconfig
 
     echo "==> Compiling OpenWrt toolchain, target packages & rootfs (-j$JOBS)..."
@@ -296,17 +333,69 @@ if [ -f "$OUT_BIN_DIR/procd" ] && ! grep -qa 'PROCD_SUBREAPER' "$OUT_BIN_DIR/pro
     exit 1
 fi
 
-    if [ ! -f "$OUT_BIN_DIR/mihomo" ]; then
-        MIHOMO_VER="${MIHOMO_VER:-v1.19.34}"
-        MIHOMO_GZ="$DL_DIR/mihomo-linux-arm64-$MIHOMO_VER.gz"
-        if [ -f "$MIHOMO_GZ" ] || curl --fail --location --silent --show-error --retry 3 \
-            -o "$MIHOMO_GZ" "https://github.com/MetaCubeX/mihomo/releases/download/$MIHOMO_VER/mihomo-linux-arm64-$MIHOMO_VER.gz"; then
-            gzip -dc "$MIHOMO_GZ" > "$OUT_BIN_DIR/mihomo.part" && mv -f "$OUT_BIN_DIR/mihomo.part" "$OUT_BIN_DIR/mihomo"
-            chmod 0755 "$OUT_BIN_DIR/mihomo"
-        else
-            echo "WARNING: Optional mihomo binary not downloaded; bundle will omit OpenClash core." >&2
-        fi
+    # 下载并校验 MetaCubeX/mihomo 官方最新正式版（linux-arm64，对应 U60 aarch64 架构）
+    if [ -z "${MIHOMO_VER:-}" ]; then
+        MIHOMO_VER="$(curl --fail --location --silent --connect-timeout 15 --max-time 30 \
+            "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest" \
+            | python3 -c 'import sys, json; print(json.load(sys.stdin).get("tag_name", ""))' 2>/dev/null || true)"
+        [ -n "$MIHOMO_VER" ] || MIHOMO_VER="v1.19.35"
     fi
+    echo "==> Bundling OpenClash Meta core (mihomo $MIHOMO_VER, linux-arm64)..."
+    MIHOMO_GZ="$DL_DIR/mihomo-linux-arm64-$MIHOMO_VER.gz"
+    if [ ! -s "$MIHOMO_GZ" ]; then
+        curl --fail --location --silent --show-error --retry 3 --retry-delay 2 --retry-all-errors \
+            --proto '=https' --proto-redir '=https' \
+            -o "$MIHOMO_GZ.part" "https://github.com/MetaCubeX/mihomo/releases/download/$MIHOMO_VER/mihomo-linux-arm64-$MIHOMO_VER.gz"
+        mv -f "$MIHOMO_GZ.part" "$MIHOMO_GZ"
+    fi
+    gzip -dc "$MIHOMO_GZ" > "$OUT_BIN_DIR/clash_meta.part"
+    if ! head -c 4 "$OUT_BIN_DIR/clash_meta.part" | grep -q 'ELF'; then
+        echo "ERROR: Downloaded mihomo binary is not a valid ELF executable!" >&2
+        rm -f "$OUT_BIN_DIR/clash_meta.part" "$MIHOMO_GZ"
+        exit 1
+    fi
+    mv -f "$OUT_BIN_DIR/clash_meta.part" "$OUT_BIN_DIR/clash_meta"
+    chmod 0755 "$OUT_BIN_DIR/clash_meta"
+
+    # 下载并校验 MetaCubeX/meta-rules-dat 4 个 GEO 数据库，做到开箱即用
+    GEO_CACHE_DIR="$DL_DIR/openclash-geo"
+    GEO_OUT_DIR="$OUT_BIN_DIR/openclash-geo"
+    mkdir -p "$GEO_CACHE_DIR" "$GEO_OUT_DIR"
+
+    fetch_and_verify_geo() {
+        _name="$1"
+        _url="$2"
+        _pattern="$3"
+        _dst="$GEO_OUT_DIR/$_name"
+        _cache="$GEO_CACHE_DIR/$_name"
+        echo "==> Downloading GEO database $_name from $_url"
+        curl --fail --location --silent --show-error --retry 3 --retry-delay 2 --retry-all-errors \
+            --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 \
+            -o "$_cache.part" "$_url"
+        if [ ! -s "$_cache.part" ]; then
+            echo "ERROR: Empty GEO file downloaded: $_name" >&2
+            rm -f "$_cache.part"
+            exit 1
+        fi
+        if head -c 512 "$_cache.part" | grep -qiE '<!doctype|<html|<head|<body'; then
+            echo "ERROR: HTML response detected for GEO file: $_name" >&2
+            rm -f "$_cache.part"
+            exit 1
+        fi
+        if ! grep -qaE "$_pattern" "$_cache.part"; then
+            echo "ERROR: Content validation failed for GEO file $_name (missing pattern: $_pattern)" >&2
+            rm -f "$_cache.part"
+            exit 1
+        fi
+        mv -f "$_cache.part" "$_cache"
+        cp -f "$_cache" "$_dst"
+        chmod 0644 "$_dst"
+    }
+
+    fetch_and_verify_geo "Country.mmdb" "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb" "MaxMind.com"
+    fetch_and_verify_geo "GeoIP.dat"    "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat"    "CLOUDFLARE|CLOUDFRONT|FACEBOOK|TELEGRAM|TWITTER|NETFLIX|GOOGLE|PRIVATE"
+    fetch_and_verify_geo "GeoSite.dat"  "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat"  "CATEGORY-"
+    fetch_and_verify_geo "ASN.mmdb"     "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/GeoLite2-ASN.mmdb" "MaxMind.com"
 
     BS_VER="${BS_VER:-v0.0.3}"
     BS_SHA256="5b0c00a642e60226348706f6d0cc4948c268909cbd7dab983518eb730806ed0e"
