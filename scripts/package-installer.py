@@ -164,11 +164,20 @@ REQUIRED_BINS = {
     "usr/lib/libu60_ipacm_shim.so": BIN_DIR / "libu60_ipacm_shim.so",
     "usr/libexec/luci-speedtest/better-speedtest": BIN_DIR / "better-speedtest",
     "usr/bin/unshare": BIN_DIR / "unshare",
+    "etc/openclash/core/clash_meta": BIN_DIR / "clash_meta",
 }
 
 OPTIONAL_BINS = {
     "usr/bin/dropbearconvert": BIN_DIR / "dropbearconvert",
-    "usr/bin/mihomo": BIN_DIR / "mihomo",
+}
+
+# 开箱即用预置 MetaCubeX/meta-rules-dat GEO 数据库（覆盖 OpenClash 自带旧文件）
+GEO_DIR = BIN_DIR / "openclash-geo"
+REQUIRED_OPENCLASH_GEO = {
+    "etc/openclash/Country.mmdb": GEO_DIR / "Country.mmdb",
+    "etc/openclash/GeoIP.dat": GEO_DIR / "GeoIP.dat",
+    "etc/openclash/GeoSite.dat": GEO_DIR / "GeoSite.dat",
+    "etc/openclash/ASN.mmdb": GEO_DIR / "ASN.mmdb",
 }
 
 TOP_BOOT_FILES = {
@@ -267,6 +276,10 @@ def main():
         if not p.is_file():
             sys.exit(f"Missing required compiled binary: {p}")
 
+    for rel, p in REQUIRED_OPENCLASH_GEO.items():
+        if not p.is_file() or p.stat().st_size == 0:
+            sys.exit(f"Missing required OpenClash GEO database: {p}")
+
     procd_path = bin_injections["sbin/procd"]
     if b"PROCD_SUBREAPER" not in procd_path.read_bytes():
         sys.exit(f"Refusing to package: {procd_path} is missing the PROCD_SUBREAPER patch!")
@@ -291,26 +304,18 @@ def main():
         "usr/bin/u60-bootctl": "/data/openwrt-custom/bin/u60-bootctl",
     }
     excluded_exact = set(EXCLUDED_EXACT)
-    if "usr/bin/mihomo" in bin_injections:
-        new_symlinks["etc/rc.d/S99openclash"] = "../init.d/openclash"
-        new_symlinks["etc/rc.d/K15openclash"] = "../init.d/openclash"
-        new_symlinks["etc/openclash/core/clash_meta"] = "/usr/bin/mihomo"
-        new_symlinks["etc/openclash/clash"] = "/etc/openclash/core/clash_meta"
-    else:
-        excluded_exact.update({"etc/rc.d/S99openclash", "etc/rc.d/K15openclash"})
+    # 预置实文件 /etc/openclash/core/clash_meta，反向软链 /usr/bin/mihomo 兼容旧脚本
+    new_symlinks["etc/rc.d/S99openclash"] = "../init.d/openclash"
+    new_symlinks["etc/rc.d/K15openclash"] = "../init.d/openclash"
+    new_symlinks["etc/openclash/clash"] = "/etc/openclash/core/clash_meta"
+    new_symlinks["usr/bin/mihomo"] = "/etc/openclash/core/clash_meta"
 
+    # 不再覆盖 /etc/config/openclash，直接沿用 OpenWrt 构建产出的 vernesong/OpenClash dev 原版配置
     sanitized_overrides = {
         "etc/shadow": SANITIZED_SHADOW,
         "etc/config/u60_wifi": SANITIZED_U60_WIFI,
         "etc/config/network": SANITIZED_NETWORK,
     }
-    oc_cfg_path = OVERLAY_DIR / "etc" / "config" / "openclash"
-    if oc_cfg_path.is_file():
-        txt = oc_cfg_path.read_text(encoding="utf-8", errors="replace")
-        txt = re.sub(r"(option\s+enable\s+)'[^']*'", r"\g<1>'0'", txt)
-        txt = re.sub(r"(option\s+dashboard_password\s+)'[^']*'", r"\g<1>'admin'", txt)
-        txt = re.sub(r"(option\s+password\s+)'[^']*'", r"\g<1>'admin'", txt)
-        sanitized_overrides["etc/config/openclash"] = txt.encode("utf-8")
 
     overlay_files = {}
     overlay_symlinks = {}
@@ -338,6 +343,7 @@ def main():
         | set(overlay_symlinks.keys())
         | set(sanitized_overrides.keys())
         | set(bin_injections.keys())
+        | set(REQUIRED_OPENCLASH_GEO.keys())
         | set(new_symlinks.keys())
     )
     seen_rootfs_dirs = set()
@@ -404,6 +410,9 @@ def main():
 
             for rel, p in sorted(bin_injections.items()):
                 add_bytes(dst, f"rootfs/{rel}", p.read_bytes(), 0o755)
+
+            for rel, p in sorted(REQUIRED_OPENCLASH_GEO.items()):
+                add_bytes(dst, f"rootfs/{rel}", p.read_bytes(), 0o644)
 
             for rel, data in sorted(sanitized_overrides.items()):
                 add_bytes(dst, f"rootfs/{rel}", data, file_mode_for(rel))
