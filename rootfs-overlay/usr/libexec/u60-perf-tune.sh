@@ -426,23 +426,20 @@ tune_runtime() {
 		done
 	done
 
-	# 5. Multi-Gigabit 5G-A + Wi-Fi 7 TCP Socket Buffer & NAPI Backlog Tunables
-	#    Keep router TCP receive ceiling at 16 MB (matching 99-u60-perf.conf) so multi-Gbps 5G-A local
-	#    speedtests / downloads reach full 1000+ Mbps line rate at 20-35ms cellular RTT, while bounding
-	#    upload socket buffers (4 MB max + tcp_limit_output_bytes=262144 + tcp_notsent_lowat=65536) so
-	#    TPROXY upload flows never overfill RAM ahead of a 5G uplink.
+	# 5. 面向 OpenClash 透明代理的平衡档 TCP/Socket 缓冲区配置：
+	#    接收保持 16 MB 满速，发送适度放宽至 8 MB / 512 KB / 128 KB 兼顾代理吞吐并防止 Issue #20 上传断流
 	sysctl -qw net.core.rmem_max=16777216 2>/dev/null || :
 	sysctl -qw net.core.wmem_max=16777216 2>/dev/null || :
-	sysctl -qw net.core.rmem_default=262144 2>/dev/null || :
-	sysctl -qw net.core.wmem_default=131072 2>/dev/null || :
+	sysctl -qw net.core.rmem_default=524288 2>/dev/null || :
+	sysctl -qw net.core.wmem_default=262144 2>/dev/null || :
 	sysctl -qw net.core.optmem_max=65536 2>/dev/null || :
 	sysctl -qw net.core.netdev_max_backlog=16384 2>/dev/null || :
 	sysctl -qw net.core.netdev_budget=600 2>/dev/null || :
 	sysctl -qw net.core.netdev_budget_usecs=8000 2>/dev/null || :
 	sysctl -qw "net.ipv4.tcp_rmem=4096 131072 16777216" 2>/dev/null || :
-	sysctl -qw "net.ipv4.tcp_wmem=4096 65536 4194304" 2>/dev/null || :
-	sysctl -qw net.ipv4.tcp_limit_output_bytes=262144 2>/dev/null || :
-	sysctl -qw net.ipv4.tcp_notsent_lowat=65536 2>/dev/null || :
+	sysctl -qw "net.ipv4.tcp_wmem=4096 131072 8388608" 2>/dev/null || :
+	sysctl -qw net.ipv4.tcp_limit_output_bytes=524288 2>/dev/null || :
+	sysctl -qw net.ipv4.tcp_notsent_lowat=131072 2>/dev/null || :
 	sysctl -qw net.ipv4.tcp_mtu_probing=1 2>/dev/null || :
 	sysctl -qw net.ipv4.tcp_slow_start_after_idle=0 2>/dev/null || :
 	sysctl -qw net.ipv4.tcp_thin_linear_timeouts=1 2>/dev/null || :
