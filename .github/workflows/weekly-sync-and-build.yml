@@ -1,0 +1,269 @@
+name: 每周自动同步上游与云编译 U60 Pro OpenWrt
+
+on:
+  schedule:
+    # 每周一北京时间 04:00 (UTC 周日 20:00)
+    - cron: '0 20 * * 0'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: '执行模式'
+        required: true
+        default: 'sync-and-build'
+        type: choice
+        options:
+          - sync-and-build
+          - sync-only
+          - build-only
+      mihomo_version:
+        description: '指定 Mihomo 版本（留空则自动拉取 MetaCubeX/mihomo 最新正式版 Release）'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: u60-weekly-sync-build
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: 同步源仓库 (Jack-bin183/openwrt-Mu5250)
+    if: ${{ github.event_name == 'schedule' || inputs.mode != 'build-only' }}
+    runs-on: ubuntu-24.04
+    outputs:
+      upstream_sha: ${{ steps.sync_repo.outputs.upstream_sha }}
+      synced: ${{ steps.sync_repo.outputs.synced }}
+    steps:
+      - name: 检出本仓库 main 分支
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 同步上游 main 分支（自动零冲突维护 README 差异说明）
+        id: sync_repo
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream https://github.com/Jack-bin183/openwrt-Mu5250.git || \
+            git remote set-url upstream https://github.com/Jack-bin183/openwrt-Mu5250.git
+          git fetch upstream main
+
+          UPSTREAM_SHA="$(git rev-parse upstream/main)"
+          echo "upstream_sha=${UPSTREAM_SHA}" >> "$GITHUB_OUTPUT"
+
+          BEFORE_SHA="$(git rev-parse HEAD)"
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "==> 当前分支已包含上游最新提交 (${UPSTREAM_SHA:0:8})"
+          else
+            echo "==> 检测到上游新提交 (${UPSTREAM_SHA:0:8})，开始自动合并..."
+            if ! git merge --no-edit -m "chore: 同步上游 Jack-bin183/openwrt-Mu5250 (${UPSTREAM_SHA:0:8})" upstream/main; then
+              CONFLICTS="$(git diff --name-only --diff-filter=U)"
+              echo "检测到冲突文件: $CONFLICTS"
+              if [ "$CONFLICTS" = "README.md" ]; then
+                echo "==> 仅 README.md 存在预期冲突，自动采用上游 README 并重新合成顶部定制说明..."
+                git checkout --theirs README.md
+                python3 custom/sync-readme.py
+                git add README.md
+                git commit --no-edit
+              else
+                echo "ERROR: 除 README.md 外存在未预期冲突，请人工检查: $CONFLICTS" >&2
+                exit 1
+              fi
+            fi
+          fi
+
+          # 确保 README.md 顶部定制说明始终与 custom/README_CUSTOM.md 保持同步
+          python3 custom/sync-readme.py
+          if ! git diff --quiet README.md; then
+            git add README.md
+            git commit -m "docs: 同步更新 README 定制差异说明"
+          fi
+
+          AFTER_SHA="$(git rev-parse HEAD)"
+          if [ "$BEFORE_SHA" != "$AFTER_SHA" ]; then
+            git push origin main
+            echo "synced=true" >> "$GITHUB_OUTPUT"
+            echo "==> 已成功同步并推送至 origin/main (${AFTER_SHA:0:8})"
+          else
+            echo "synced=false" >> "$GITHUB_OUTPUT"
+            echo "==> 仓库已是最新，无需推送"
+          fi
+
+  build:
+    name: 云编译 U60 Pro 定制固件并发布 Release
+    needs: sync
+    if: ${{ always() && (needs.sync.result == 'success' || needs.sync.result == 'skipped') && (github.event_name == 'schedule' || inputs.mode != 'sync-only') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: 检出最新 main 分支
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: 清理 Runner 冗余文件以释放 35GB+ 编译空间
+        run: |
+          set -euo pipefail
+          echo "=== 清理前磁盘空间 ==="
+          df -h /
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/lib/android \
+            /usr/local/share/boost \
+            /usr/local/.ghcup \
+            /usr/share/swift || true
+          sudo docker image prune --all --force >/dev/null 2>&1 || true
+          sudo apt-get clean || true
+          echo "=== 清理后磁盘空间 ==="
+          df -h /
+
+      - name: 安装 OpenWrt 与 U60 Pro 编译依赖
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
+            gettext git libncurses5-dev libssl-dev python3 python3-setuptools python3-pyelftools \
+            rsync swig unzip zlib1g-dev file wget curl xz-utils pkg-config
+
+      - name: 恢复源码下载缓存 (build/cache/dl)
+        uses: actions/cache@v4
+        with:
+          path: build/cache/dl
+          key: u60-openwrt-dl-${{ hashFiles('configs/u60-b31-stage5.config', 'scripts/build-from-source.sh') }}
+          restore-keys: |
+            u60-openwrt-dl-
+
+      - name: 注入零冲突定制配置并预置 Mihomo 内核与 MetaCubeX Geo 数据库
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MIHOMO_VERSION: ${{ inputs.mihomo_version || '' }}
+        run: |
+          set -euo pipefail
+          bash custom/apply-custom.sh
+
+      - name: 生成本次 Release 标签与下载地址
+        id: meta
+        run: |
+          set -euo pipefail
+          BUILD_DATE="$(TZ='Asia/Shanghai' date '+%Y%m%d')"
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          TAG="u60pro-${BUILD_DATE}-${SHORT_SHA}"
+          BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "build_date=${BUILD_DATE}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "base_url=${BASE_URL}" >> "$GITHUB_OUTPUT"
+          echo "==> Release Tag: ${TAG}"
+          echo "==> Base URL:    ${BASE_URL}"
+
+      - name: 全量编译并打包 OpenWrt 25.12.6 通用安装包
+        run: |
+          set -euo pipefail
+          chmod +x scripts/build-from-source.sh
+          ./scripts/build-from-source.sh --base-url "${{ steps.meta.outputs.base_url }}"
+
+      - name: 终验最终固件归档与定制断言
+        run: |
+          set -euo pipefail
+          python3 custom/verify-bundle.py
+
+      - name: 生成中文 Release Notes
+        run: |
+          set -euo pipefail
+          source build/custom-meta.env
+          UPSTREAM_SHA="${{ needs.sync.outputs.upstream_sha }}"
+          if [ -z "$UPSTREAM_SHA" ]; then
+            git remote add upstream https://github.com/Jack-bin183/openwrt-Mu5250.git 2>/dev/null || true
+            git fetch --depth 1 upstream main >/dev/null 2>&1 || true
+            UPSTREAM_SHA="$(git rev-parse upstream/main 2>/dev/null || git rev-parse HEAD)"
+          fi
+          OC_SHA="$(cat build/openclash.version 2>/dev/null || echo 'unknown')"
+          PKG_SHA256="$(awk '{print $1}' dist/u60pro-openwrt-25.12.6-universal.tar.gz.sha256)"
+          PKG_SIZE_MB="$(awk -v s="$(wc -c < dist/u60pro-openwrt-25.12.6-universal.tar.gz)" 'BEGIN {printf "%.2f MiB", s/1048576}')"
+          BUILD_TIME_CN="$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S CST')"
+
+          cat > build/release-notes.md <<EOF
+          ## ZTE U60 Pro (MU5250) 定制 OpenWrt 25.12.6 云编译构建
+
+          - **构建时间**：${BUILD_TIME_CN}
+          - **本仓提交**：\`$(git rev-parse --short=8 HEAD)\`
+          - **源仓库基准**：[\`Jack-bin183/openwrt-Mu5250@${UPSTREAM_SHA:0:8}\`](https://github.com/Jack-bin183/openwrt-Mu5250/commit/${UPSTREAM_SHA})
+          - **OpenClash 源码**：[\`vernesong/OpenClash@master (${OC_SHA:0:8})\`](https://github.com/vernesong/OpenClash/commit/${OC_SHA})
+          - **内置 Mihomo 内核**：\`${MIHOMO_TAG}\`（\`linux-arm64\`，SHA256: \`${MIHOMO_SHA256:0:16}...\`）
+          - **内置安装包体积**：${PKG_SIZE_MB}
+          - **安装包 SHA256**：\`${PKG_SHA256}\`
+
+          ### 本次构建已生效的定制项（均已通过终验脚本断言）
+
+          1. **TCP 缓冲区甜点档**（\`99-u60-perf.conf\` 与 \`u60-perf-tune.sh\` 双重对齐）：
+             - \`tcp_rmem = 4096 131072 16777216\`（接收 16 MB 满速）
+             - \`tcp_wmem = 4096 131072 8388608\`（发送 8 MB）
+             - \`tcp_limit_output_bytes = 524288\`（512 KB）
+             - \`tcp_notsent_lowat = 131072\`（128 KB）
+          2. **纯净官方 OpenClash**：
+             - 已彻底移除源仓库 DNS 覆写脚本与自定义防火墙脚本，解除开机强制还原与 \`u60-ipacm\` 静默改写；
+             - 升级旧固件时自动识别并清理源仓库残留脚本，还原为官方空白模板。
+          3. **MetaCubeX 4 大完整版 Geo 数据库预置**（UTC \`${GEO_BUILD_UTC}\`，UCI 订阅源为 \`testingcf.jsdelivr.net\` CF 加速全量版）：
+             - \`Country.mmdb\`：\`${COUNTRY_SHA256:0:16}...\`
+             - \`GeoIP.dat\`：\`${GEOIP_SHA256:0:16}...\`
+             - \`GeoSite.dat\`：\`${GEOSITE_SHA256:0:16}...\`
+             - \`ASN.mmdb\`：\`${ASN_SHA256:0:16}...\`
+
+          ### 刷入 / 保留配置升级命令
+
+          #### 方式一：局域网 HTTP 刷入（推荐）
+          将本 Release 的 \`u60pro-openwrt-25.12.6-universal.tar.gz\`、\`.sha256\`、\`u60-install.sh\` 下载到电脑同一目录，执行 \`python3 -m http.server 8000\`，在 U60 Pro WebSSH 运行：
+          \`\`\`sh
+          U="http://192.168.0.x:8000" && wget -qO- "\$U/u60-install.sh" | sh -s -- --base-url "\$U"
+          \`\`\`
+
+          #### 方式二：离线文件刷入
+          将安装包与 \`u60-install.sh\` 传至设备 \`/data/\` 目录后运行：
+          \`\`\`sh
+          sh /data/u60-install.sh --file /data/u60pro-openwrt-25.12.6-universal.tar.gz
+          \`\`\`
+          EOF
+
+      - name: 发布至 GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          TITLE="U60 Pro 定制 OpenWrt 25.12.6 (${{ steps.meta.outputs.build_date }})"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              dist/u60pro-openwrt-25.12.6-universal.tar.gz \
+              dist/u60pro-openwrt-25.12.6-universal.tar.gz.sha256 \
+              dist/u60-install.sh \
+              --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes-file build/release-notes.md
+          else
+            gh release create "$TAG" \
+              dist/u60pro-openwrt-25.12.6-universal.tar.gz \
+              dist/u60pro-openwrt-25.12.6-universal.tar.gz.sha256 \
+              dist/u60-install.sh \
+              --title "$TITLE" --notes-file build/release-notes.md
+          fi
+
+      - name: 上传备份 Workflow Artifact（保留 7 天）
+        uses: actions/upload-artifact@v4
+        with:
+          name: u60pro-openwrt-${{ steps.meta.outputs.tag }}
+          path: |
+            dist/u60pro-openwrt-25.12.6-universal.tar.gz
+            dist/u60pro-openwrt-25.12.6-universal.tar.gz.sha256
+            dist/u60-install.sh
+            build/release-notes.md
+          retention-days: 7
