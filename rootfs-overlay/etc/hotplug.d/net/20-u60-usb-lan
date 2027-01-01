@@ -151,6 +151,7 @@ case "$INTERFACE" in
 			   [ "$(uci -q get u60_wifi.repeater.enabled 2>/dev/null)" != "1" ]; then
 				ip link set dev wlan0 master br-lan 2>/dev/null || :
 			fi
+			[ -x /usr/libexec/u60-eth-bridge.sh ] && /usr/libexec/u60-eth-bridge.sh sync >/dev/null 2>&1 || :
 		fi
 		;;
 esac

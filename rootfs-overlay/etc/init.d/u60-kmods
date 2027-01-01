@@ -8,8 +8,13 @@ boot() {
 }
 
 start() {
-	[ -x /usr/sbin/u60-kmod-ctl ] || return 0
-	/usr/sbin/u60-kmod-ctl load >/tmp/u60-kmods.log 2>&1 || :
+	if [ -x /usr/sbin/u60-kmod-ctl ]; then
+		/usr/sbin/u60-kmod-ctl load >/tmp/u60-kmods.log 2>&1 || :
+	fi
+	if [ ! -d /sys/module/r8152 ] && [ ! -d /sys/module/r8152_rtl ] && \
+	   [ -f /proc/1/root/lib/modules/emac/r8152_rtl.ko ] && [ -e /proc/1/root/sbin/insmod ]; then
+		chroot /proc/1/root /sbin/insmod /lib/modules/emac/r8152_rtl.ko >/dev/null 2>&1 || :
+	fi
 }
 
 reload() {

@@ -24,6 +24,9 @@ stop_service() {
 		kill -TERM "$(cat /tmp/run/udhcpc-rmnet_eth0.pid 2>/dev/null)" 2>/dev/null || :
 		rm -f /tmp/run/udhcpc-rmnet_eth0.pid
 	fi
+	if [ -d /sys/class/net/rmnet_eth0 ]; then
+		ip link set dev rmnet_eth0 nomaster promisc off 2>/dev/null || :
+	fi
 	for _wdev in rmnet_data0 rmnet_eth0; do
 		ip -4 route del default dev "$_wdev" 2>/dev/null || :
 		ip -6 route del default dev "$_wdev" 2>/dev/null || :

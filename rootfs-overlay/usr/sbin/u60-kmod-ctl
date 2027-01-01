@@ -45,6 +45,8 @@ SDK_EXPORT_TAR = "/tmp/u60pro-kmod-sdk.tar.gz"
 ENABLED_FLAG = os.path.join(STATE_DIR, "kmods.enabled")
 BBR_DISABLED_FLAG = os.path.join(STATE_DIR, "bbr.disabled")
 DISABLED_KMODS_JSON = os.path.join(STATE_DIR, "kmods-disabled.json")
+STOCK_R8152_REL = "/lib/modules/emac/r8152_rtl.ko"
+STOCK_R8152_PATH = "/proc/1/root" + STOCK_R8152_REL
 
 PROTECTED_STOCK_MODULES = {
     "wlan", "cnss2", "cnss_nl", "cnss_prealloc", "cnss_utils", "cnss_plat_ipc_qmi_svc",
@@ -781,15 +783,40 @@ def apply_bbr_sysctl() -> bool:
     return read_text_first("/proc/sys/net/ipv4/tcp_congestion_control", "") == "bbr"
 
 
+def ensure_stock_r8152_fallback() -> tuple:
+    """Load stock signed r8152_rtl.ko via host rootfs when no r8152 driver is loaded."""
+    already = get_loaded_modules()
+    if "r8152" in already or "r8152_rtl" in already:
+        return False, None
+    if not os.path.isfile(STOCK_R8152_PATH) or not os.path.exists("/proc/1/root/sbin/insmod"):
+        return False, None
+    try:
+        res = subprocess.run(
+            ["chroot", "/proc/1/root", "/sbin/insmod", STOCK_R8152_REL],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode == 0 or "r8152_rtl" in get_loaded_modules():
+            return True, None
+        return False, (res.stderr or res.stdout or f"rc={res.returncode}").strip()
+    except OSError as exc:
+        return False, str(exc)
+
+
 def cmd_load(dev_path: str = None) -> dict:
     uname_r = os.uname().release
     sig_enf = read_text_first("/sys/module/module/parameters/sig_enforce", "Y")
     if not uname_r.startswith("5.15.") or sig_enf != "N":
+        loaded_stock = []
+        if uname_r.startswith("5.15."):
+            did_load, _ = ensure_stock_r8152_fallback()
+            if did_load or "r8152_rtl" in get_loaded_modules():
+                loaded_stock.append("r8152_rtl")
         return {
             "ok": True,
             "skipped": True,
             "reason": f"sig_enforce={sig_enf}, kernel={uname_r}",
-            "loaded": [],
+            "loaded": loaded_stock,
             "bbr_active": read_text_first("/proc/sys/net/ipv4/tcp_congestion_control", "") == "bbr",
         }
 
@@ -866,6 +893,9 @@ def cmd_load(dev_path: str = None) -> dict:
             if mkey in already or fname[:-3].replace("-", "_") in already:
                 loaded_now.append(fname[:-3])
                 continue
+            if mkey == "r8152" and "r8152_rtl" in already:
+                loaded_now.append("r8152_rtl")
+                continue
 
             res = subprocess.run(["insmod", dst_path], capture_output=True, text=True)
             if res.returncode == 0:
@@ -875,6 +905,12 @@ def cmd_load(dev_path: str = None) -> dict:
                 errors[fname] = (res.stderr or res.stdout or f"rc={res.returncode}").strip()
         except Exception as exc:
             errors[fname] = str(exc)
+
+    if "r8152" not in already and "r8152_rtl" not in already:
+        did_load, _ = ensure_stock_r8152_fallback()
+        if did_load:
+            loaded_now.append("r8152_rtl")
+            already.add("r8152_rtl")
 
     bbr_on = apply_bbr_sysctl()
     return {

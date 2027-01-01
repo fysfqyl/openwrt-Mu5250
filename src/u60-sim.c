@@ -18,6 +18,8 @@
 #define SERVICE_UIM 11
 #define SERVICE_DSD 42
 #define GET_CURRENT_DDS     0x004f
+#define SWITCH_DDS          0x004e
+#define BIND_SUBSCRIPTION   0x0027
 #define GET_CARD_STATUS     0x002f
 #define CHANGE_PROVISIONING 0x0038
 #define UNASSIGNED          0xffff
@@ -223,6 +225,43 @@ static int request(struct modem *m, unsigned id, const uint8_t *payload, size_t 
     return request_result(m, id, payload, len, s, NULL);
 }
 
+/* UIM provisioning alone does not update the modem's default data
+ * subscription.  Bind the DSD client and switch DDS to the newly selected
+ * slot, otherwise the first WDS Start Network ends in CallFailed (14). */
+static int switch_dds(enum slot target)
+{
+    struct modem dsd = { .fd = -1 };
+    uint8_t payload[7] = { 0x01, 0x04, 0, 0, 0, 0, 0 };
+    uint8_t bind_payload[7] = { 0x01, 0x04, 0, 0, 0, 0, 0 };
+    uint32_t want = target == EXTERNAL ? 1 : 2;
+    uint32_t got = 0;
+    int rc = -1;
+    payload[3] = (uint8_t)want;
+    bind_payload[3] = (uint8_t)want;
+    if (discover(&dsd, SERVICE_DSD)) {
+        perror("u60-sim: QRTR DSD lookup on node 3");
+        goto out;
+    }
+    if (!request_result(&dsd, GET_CURRENT_DDS, NULL, 0, NULL, &got) && got == want) {
+        rc = 0;
+        goto out;
+    }
+    if (request_result(&dsd, BIND_SUBSCRIPTION, bind_payload, sizeof(bind_payload), NULL, NULL))
+        fprintf(stderr, "u60-sim: DSD bind subscription %u failed (continuing)\n", want);
+    if (request_result(&dsd, SWITCH_DDS, payload, sizeof(payload), NULL, NULL)) goto out;
+    for (int i = 0; i < 30; ++i) {
+        usleep(100000);
+        if (!request_result(&dsd, GET_CURRENT_DDS, NULL, 0, NULL, &got) && got == want) {
+            rc = 0;
+            break;
+        }
+    }
+    if (rc) fprintf(stderr, "u60-sim: DSD DDS did not switch to %s (last DDS=%u)\n", names[target], got);
+out:
+    if (dsd.fd >= 0) close(dsd.fd);
+    return rc;
+}
+
 static int read_active_wds_sub(void)
 {
     static const char *const paths[] = { "/tmp/run/u60-5g.env", "/tmp/u60-5g.state" };
@@ -331,6 +370,7 @@ static int select_slot(struct modem *m, struct status *s, enum slot target)
         fprintf(stderr, "u60-sim: final session verification failed\n");
         return 1;
     }
+    if (switch_dds(target)) return 1;
     puts(names[target]);
     return 0;
 restore:
@@ -344,21 +384,39 @@ restore:
 
 int main(int argc, char **argv)
 {
-    bool current = (argc == 2 && !strcmp(argv[1], "current"));
-    bool info    = (argc == 2 && !strcmp(argv[1], "info"));
-    bool query   = current || info || (argc == 2 && !strcmp(argv[1], "status"));
-    if (!query && !(argc == 3 && !strcmp(argv[1], "set") &&
-                    (!strcmp(argv[2], "internal") || !strcmp(argv[2], "external")))) {
-        fprintf(stderr, "usage: u60-sim status | current | info | set internal | set external\n");
+    bool current  = (argc == 2 && !strcmp(argv[1], "current"));
+    bool info     = (argc == 2 && !strcmp(argv[1], "info"));
+    bool query    = current || info || (argc == 2 && !strcmp(argv[1], "status"));
+    bool sync_dds = (argc == 3 && !strcmp(argv[1], "sync-dds") &&
+                     (!strcmp(argv[2], "internal") || !strcmp(argv[2], "external")));
+    if (!query && !sync_dds &&
+        !(argc == 3 && !strcmp(argv[1], "set") &&
+          (!strcmp(argv[2], "internal") || !strcmp(argv[2], "external")))) {
+        fprintf(stderr, "usage: u60-sim status | current | info | set <internal|external> | sync-dds <internal|external>\n");
         return 2;
     }
 
     int lock = open("/var/lock/u60-sim.lock", O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
-    if (lock < 0 || flock(lock, LOCK_NB | (query ? LOCK_SH : LOCK_EX)) < 0) {
+    int locked = -1;
+    if (lock >= 0) {
+        for (int tries = 0; tries < 20; ++tries) {
+            locked = flock(lock, LOCK_NB | (query ? LOCK_SH : LOCK_EX));
+            if (locked == 0 || (errno != EWOULDBLOCK && errno != EAGAIN)) break;
+            usleep(50000);
+        }
+    }
+    if (lock < 0 || locked < 0) {
         perror("u60-sim: lock");
         if (current) puts("unknown");
         else if (info) puts("{\"ok\":false,\"session\":\"unknown\",\"current\":\"unknown\"}");
+        if (lock >= 0) close(lock);
         return 1;
+    }
+
+    if (sync_dds) {
+        int dds_rc = switch_dds(!strcmp(argv[2], "internal") ? INTERNAL : EXTERNAL) ? 1 : 0;
+        close(lock);
+        return dds_rc;
     }
 
     struct modem m = { .fd = -1 };

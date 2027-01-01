@@ -1936,10 +1936,15 @@ return view.extend({
 			[ 'AT+ICCID', 'SIM 卡号 ICCID' ],
 			[ 'AT+CIMI', '国际识别码 IMSI' ],
 			[ 'AT+CGSN', '查询 IMEI' ],
+			[ 'AT+CNUM', '本机号码 CNUM' ],
 			[ 'AT+COPS?', '当前运营商' ],
-			[ 'AT+CSQ', '信号强度 CSQ' ],
+			[ 'AT$QCSYSMODE', '网络制式' ],
+			[ 'AT+C5GREG?', '5G 注册状态' ],
+			[ 'AT+CGACT?', '承载激活状态' ],
 			[ 'AT+CGPADDR', '承载 IP 地址' ],
-			[ 'AT+CGDCONT?', 'APN 列表' ]
+			[ 'AT+CGDCONT?', 'APN 列表' ],
+			[ 'AT+CGCONTRDP', '激活会话详情' ],
+			[ 'AT+CEER', '拨号失败原因' ]
 		];
 
 		var paneAt = E('div', {
@@ -1986,11 +1991,38 @@ return view.extend({
 							var cmd = document.getElementById('u60-at-input').value.trim();
 							var outPre = document.getElementById('u60-at-output');
 							if (!cmd) return;
-							outPre.textContent = '$ ' + cmd + '\n正在等待基带响应...';
-							return fs.exec('/usr/bin/u60-ctl', [ 'at', cmd ]).then(function(res) {
+							var appendMode = false;
+							try { appendMode = (localStorage.getItem('u60_at_append') === '1'); } catch (e) {}
+							var now = new Date();
+							var ts = [ now.getHours(), now.getMinutes(), now.getSeconds() ].map(function(n) {
+								return (n < 10 ? '0' : '') + n;
+							}).join(':');
+							var prevText = '';
+							if (appendMode) {
+								var cur = outPre.textContent || '';
+								if (cur && cur.indexOf('# ') !== 0) prevText = cur.replace(/\s+$/, '');
+								outPre.textContent = (prevText ? prevText + '\n\n' : '') + '[' + ts + '] $ ' + cmd + '\n正在等待基带响应...';
+							} else {
+								outPre.textContent = '$ ' + cmd + '\n正在等待基带响应...';
+							}
+							outPre.scrollTop = outPre.scrollHeight;
+							var pre = /^AT\+CG(PADDR|CONTRDP)\b/i.test(cmd)
+								? fs.exec('/usr/bin/u60-ctl', [ 'at', 'AT+CGPIAF=1,1,0,1' ]).catch(function() {})
+								: Promise.resolve();
+							return pre.then(function() {
+								return fs.exec('/usr/bin/u60-ctl', [ 'at', cmd ]);
+							}).then(function(res) {
 								var j = {};
 								try { j = JSON.parse(res.stdout || '{}'); } catch (e) {}
-								outPre.textContent = '$ ' + cmd + '\n\n' + (j.response || j.error || res.stdout || '无返回');
+								var body = j.response || j.error || res.stdout || '无返回';
+								if (appendMode) {
+									var next = (prevText ? prevText + '\n\n' : '') + '[' + ts + '] $ ' + cmd + '\n' + body;
+									if (next.length > 120000) next = next.slice(next.length - 120000);
+									outPre.textContent = next;
+								} else {
+									outPre.textContent = '$ ' + cmd + '\n\n' + body;
+								}
+								outPre.scrollTop = outPre.scrollHeight;
 							});
 						}
 					}, [ '执行指令' ])
@@ -2003,7 +2035,32 @@ return view.extend({
 							E('span', { 'style': 'width:10px;height:10px;border-radius:50%;background:#10b981;display:inline-block;' }),
 							E('span', { 'class': 'ut-mono', 'style': 'margin-left:6px;font-size:12px !important;' }, [ 'SDX75 Modem AT Console' ])
 						]),
-						E('div', { 'style': 'display:flex;gap:8px;' }, [
+						E('div', { 'style': 'display:flex;gap:8px;align-items:center;' }, [
+							(function() {
+								var initApp = false;
+								try { initApp = (localStorage.getItem('u60_at_append') === '1'); } catch (e) {}
+								var applyBtnStyle = function(el, on) {
+									el.textContent = on ? '持续显示' : '读清模式';
+									el.style.background = on ? 'rgba(16,185,129,0.22)' : 'rgba(255,255,255,0.08)';
+									el.style.color = on ? '#6ee7b7' : '#cbd5e1';
+									el.title = on ? '当前：保留历史输出（点击切换为每次执行清空）' : '当前：每次执行清空旧输出（点击切换为持续追加显示）';
+								};
+								var btn = E('button', {
+									'id': 'u60-at-mode-btn',
+									'type': 'button',
+									'style': 'border:none;padding:3px 10px;border-radius:6px;font-size:11.5px;cursor:pointer;',
+									'click': function() {
+										var curOn = false;
+										try { curOn = (localStorage.getItem('u60_at_append') === '1'); } catch (e) {}
+										var nextOn = !curOn;
+										try { localStorage.setItem('u60_at_append', nextOn ? '1' : '0'); } catch (e) {}
+										applyBtnStyle(this, nextOn);
+										toastInfo(nextOn ? 'AT 终端已切换为：持续显示（保留历史）' : 'AT 终端已切换为：读清模式（每次清空）');
+									}
+								});
+								applyBtnStyle(btn, initApp);
+								return btn;
+							})(),
 							E('button', {
 								'type': 'button',
 								'style': 'background:rgba(255,255,255,0.08);border:none;color:#cbd5e1;padding:3px 10px;border-radius:6px;font-size:11.5px;cursor:pointer;',

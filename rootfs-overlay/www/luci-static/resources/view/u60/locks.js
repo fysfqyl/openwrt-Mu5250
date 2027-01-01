@@ -699,7 +699,11 @@ return view.extend({
 		var apnLiveEl = document.getElementById('u60-apn-live-meta');
 		if (apnLiveEl) {
 			var curPdp = normPdpType(m.cfg_pdp || st.cfg_pdp || 'IPV4V6');
-			apnLiveEl.textContent = (m.data_apn || m.dnn || '自动默认') + ' · ' + pdpLabelZh(curPdp);
+			var curEth = (String(m.cfg_eth_mode || st.cfg_eth_mode || 'router').toLowerCase() === 'bridge') ? 'bridge' : 'router';
+			var pdpMeta = (curPdp === 'Ethernet')
+				? (curEth === 'bridge' ? 'Ethernet · L2 透传桥接 (5G LAN/TSN)' : 'Ethernet · 三层 NAT 路由')
+				: pdpLabelZh(curPdp);
+			apnLiveEl.textContent = (m.data_apn || m.dnn || '自动默认') + ' · ' + pdpMeta;
 		}
 
 		var lockBanner = document.getElementById('u60-lk-cell-banner');
@@ -829,10 +833,13 @@ return view.extend({
 		var initApnMode = (apnCfg.mode || m.apn_mode || st.apn_mode || 'auto') === 'manual' ? 'manual' : 'auto';
 		var initApnVal  = String(apnCfg.apn != null ? apnCfg.apn : (m.cfg_apn || st.cfg_apn || ''));
 		var initPdpVal  = normPdpType(apnCfg.pdp_type || m.cfg_pdp || st.cfg_pdp || 'IPV4V6');
+		var initEthMode = (String(apnCfg.eth_mode || m.cfg_eth_mode || st.cfg_eth_mode || 'router').toLowerCase() === 'bridge') ? 'bridge' : 'router';
 		var initAuthVal = String(apnCfg.auth || 'NONE').toUpperCase();
 		if (initAuthVal !== 'PAP' && initAuthVal !== 'CHAP' && initAuthVal !== 'BOTH') initAuthVal = 'NONE';
 		var initUserVal = String(apnCfg.username || '');
-		var livePdpZh   = pdpLabelZh(initPdpVal);
+		var livePdpZh   = (initPdpVal === 'Ethernet')
+			? (initEthMode === 'bridge' ? 'Ethernet · L2 透传桥接 (5G LAN/TSN)' : 'Ethernet · 三层 NAT 路由')
+			: pdpLabelZh(initPdpVal);
 
 		var apnPresets = [
 			[ '',      '自动默认 (随卡匹配)' ],
@@ -846,12 +853,23 @@ return view.extend({
 		var syncApnUi = function() {
 			var modeEl = document.getElementById('u60-apn-mode');
 			var nameEl = document.getElementById('u60-apn-name');
+			var pdpEl  = document.getElementById('u60-apn-pdp');
+			var ethRow = document.getElementById('u60-apn-eth-row');
+			var ethModeEl = document.getElementById('u60-apn-eth-mode');
+			var ethHintEl = document.getElementById('u60-apn-eth-hint');
 			var authEl = document.getElementById('u60-apn-auth');
 			var authRow = document.getElementById('u60-apn-auth-row');
 			var md = modeEl ? modeEl.value : 'auto';
 			var nm = nameEl ? nameEl.value.trim().toLowerCase() : '';
+			var isEth = !!(pdpEl && pdpEl.value === 'Ethernet');
 			if (nameEl) {
 				nameEl.placeholder = (md === 'auto') ? '自动匹配当前运营商默认 APN' : '例如 cmnet / 3gnet / ctnet / 专网 APN';
+			}
+			if (ethRow) {
+				ethRow.style.display = isEth ? '' : 'none';
+			}
+			if (ethHintEl && ethModeEl) {
+				ethHintEl.style.display = (isEth && ethModeEl.value === 'bridge') ? '' : 'none';
 			}
 			if (authRow && authEl) {
 				authRow.style.display = (authEl.value === 'NONE') ? 'none' : '';
@@ -901,7 +919,9 @@ return view.extend({
 						passEl.value = '';
 						passEl.placeholder = self.apnHasPassword ? '已保存密码（留空保持不变）' : '无密码可留空';
 					}
-					var pdpTxt = pdpLabelZh(j.pdp_type);
+					var pdpTxt = (j.pdp_type === 'Ethernet')
+						? (j.eth_mode === 'bridge' ? 'Ethernet · L2 透传桥接' : 'Ethernet · 三层 NAT 路由')
+						: pdpLabelZh(j.pdp_type);
 					var apnTxt = (j.mode === 'manual' && j.apn) ? j.apn : '自动默认';
 					if (j.profile_sync === 'session_only' && j.mode === 'manual' && j.pdp_type !== 'Ethernet') {
 						toastInfo('已保存拨号 APN；未确认可安全写入的默认数据配置，未修改基带 CID。');
@@ -970,7 +990,8 @@ return view.extend({
 					E('select', {
 						'id': 'u60-apn-pdp',
 						'class': 'cbi-input-select',
-						'style': 'width:100%;'
+						'style': 'width:100%;',
+						'change': syncApnUi
 					}, [
 						E('option', { 'value': 'IPV4V6',   'selected': initPdpVal === 'IPV4V6'   ? '' : null }, [ 'IPv4 / IPv6 双栈 (推荐)' ]),
 						E('option', { 'value': 'IP',       'selected': initPdpVal === 'IP'       ? '' : null }, [ '仅 IPv4 (单栈)' ]),
@@ -991,6 +1012,32 @@ return view.extend({
 						E('option', { 'value': 'CHAP', 'selected': initAuthVal === 'CHAP' ? '' : null }, [ 'CHAP 鉴权' ]),
 						E('option', { 'value': 'BOTH', 'selected': initAuthVal === 'BOTH' ? '' : null }, [ 'PAP / CHAP 自动' ])
 					])
+				])
+			]),
+			E('div', {
+				'id': 'u60-apn-eth-row',
+				'style': (initPdpVal === 'Ethernet') ? 'margin-top:8px;' : 'display:none;margin-top:8px;'
+			}, [
+				E('div', { 'class': 'u60-form-grid' }, [
+					E('div', {}, [
+						E('label', { 'style': 'display:block;font-size:12px;margin-bottom:6px;font-weight:600;' }, [ 'Ethernet 业务转发模式' ]),
+						E('select', {
+							'id': 'u60-apn-eth-mode',
+							'class': 'cbi-input-select',
+							'style': 'width:100%;',
+							'change': syncApnUi
+						}, [
+							E('option', { 'value': 'router', 'selected': initEthMode !== 'bridge' ? '' : null }, [ '三层 NAT 路由（默认 · rmnet_eth0 DHCP 上网）' ]),
+							E('option', { 'value': 'bridge', 'selected': initEthMode === 'bridge' ? '' : null }, [ 'L2 二层透明桥接（5G LAN / TSN / 非 IP 工业协议）' ])
+						])
+					])
+				]),
+				E('p', {
+					'id': 'u60-apn-eth-hint',
+					'class': 'u60-lk-sub',
+					'style': (initPdpVal === 'Ethernet' && initEthMode === 'bridge') ? 'margin-top:6px;color:#d97706;' : 'display:none;margin-top:6px;color:#d97706;'
+				}, [
+					'提示：L2 透明桥接会将 rmnet_eth0 直接桥入 br-lan（自动开启 promisc、group_fwd_mask=0xfff8 透传 gPTP/LLDP 及 VLAN/工业非 IP 帧），同时暂停本地 LAN DHCP/RA、IPA 硬件 NAT 与 OpenClash。设备仍保留 192.168.0.1 管理 IP（需切回时可在终端设静态 192.168.0.x 访问），切回路由模式或 IP 协议栈将自动还原。'
 				])
 			]),
 			E('div', {
@@ -1029,6 +1076,8 @@ return view.extend({
 						var mode = document.getElementById('u60-apn-mode').value;
 						var apn  = document.getElementById('u60-apn-name').value.trim();
 						var pdp  = document.getElementById('u60-apn-pdp').value;
+						var ethModeEl = document.getElementById('u60-apn-eth-mode');
+						var ethMode = (pdp === 'Ethernet' && ethModeEl && ethModeEl.value === 'bridge') ? 'bridge' : 'router';
 						var auth = document.getElementById('u60-apn-auth').value;
 						var user = document.getElementById('u60-apn-user').value.trim();
 						var pass = document.getElementById('u60-apn-pass').value;
@@ -1044,6 +1093,7 @@ return view.extend({
 							mode: mode,
 							apn: (mode === 'manual') ? apn : '',
 							pdp_type: pdp,
+							eth_mode: ethMode,
 							auth: auth,
 							username: (auth === 'NONE') ? '' : user,
 							password: (auth === 'NONE') ? '' : pass,
@@ -1058,6 +1108,8 @@ return view.extend({
 						document.getElementById('u60-apn-mode').value = 'auto';
 						document.getElementById('u60-apn-name').value = '';
 						document.getElementById('u60-apn-pdp').value  = 'IPV4V6';
+						var emEl = document.getElementById('u60-apn-eth-mode');
+						if (emEl) emEl.value = 'router';
 						document.getElementById('u60-apn-auth').value = 'NONE';
 						document.getElementById('u60-apn-user').value = '';
 						document.getElementById('u60-apn-pass').value = '';
@@ -1066,6 +1118,7 @@ return view.extend({
 							mode: 'auto',
 							apn: '',
 							pdp_type: 'IPV4V6',
+							eth_mode: 'router',
 							auth: 'NONE',
 							username: '',
 							password: ''

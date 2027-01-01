@@ -32,6 +32,9 @@ cleanup() {
 		kill -TERM "$(cat /tmp/run/udhcpc-rmnet_eth0.pid 2>/dev/null)" 2>/dev/null || :
 		rm -f /tmp/run/udhcpc-rmnet_eth0.pid
 	fi
+	if [ -d /sys/class/net/rmnet_eth0 ]; then
+		ip link set dev rmnet_eth0 nomaster promisc off 2>/dev/null || :
+	fi
 	if [ -n "$QMI_PID" ] && kill -0 "$QMI_PID" 2>/dev/null; then
 		kill -TERM "$QMI_PID" 2>/dev/null || :
 		wait "$QMI_PID" 2>/dev/null || :
@@ -225,6 +228,7 @@ IP_FAM=46
 cfg_mode="auto"
 cfg_apn=""
 cfg_pdp="IPV4V6"
+cfg_eth_mode="router"
 cfg_auth="NONE"
 cfg_user=""
 cfg_pass=""
@@ -232,6 +236,7 @@ if [ -s "$APN_CFG" ]; then
 	cfg_mode="$(jsonfilter -i "$APN_CFG" -e '@.mode' 2>/dev/null || echo auto)"
 	cfg_apn="$(jsonfilter -i "$APN_CFG" -e '@.apn' 2>/dev/null | tr -cd 'A-Za-z0-9._-' || :)"
 	cfg_pdp="$(jsonfilter -i "$APN_CFG" -e '@.pdp_type' 2>/dev/null || echo IPV4V6)"
+	cfg_eth_mode="$(jsonfilter -i "$APN_CFG" -e '@.eth_mode' 2>/dev/null || echo router)"
 	cfg_auth="$(jsonfilter -i "$APN_CFG" -e '@.auth' 2>/dev/null || echo NONE)"
 	cfg_user="$(jsonfilter -i "$APN_CFG" -e '@.username' 2>/dev/null | tr -d "',\"\r\n" || :)"
 	cfg_pass="$(jsonfilter -i "$APN_CFG" -e '@.password' 2>/dev/null | tr -d "',\"\r\n" || :)"
@@ -241,10 +246,20 @@ if [ -s "$APN_CFG" ]; then
 		Ethernet|ETHERNET|ethernet|ETH|eth) cfg_pdp="Ethernet"; IP_FAM=12 ;;
 		*)                               cfg_pdp="IPV4V6";   IP_FAM=46 ;;
 	esac
+	case "$cfg_eth_mode" in
+		bridge|BRIDGE|l2|L2) cfg_eth_mode="bridge" ;;
+		*)                   cfg_eth_mode="router" ;;
+	esac
+	[ "$IP_FAM" = "12" ] || cfg_eth_mode="router"
 	case "$cfg_auth" in
 		PAP|CHAP|BOTH) ;;
 		*) cfg_auth="NONE" ;;
 	esac
+fi
+
+# Always restore original LAN DHCP/RA, br-lan & IPACM state promptly when not in Ethernet L2 bridge mode
+if [ "$IP_FAM" != "12" ] || [ "$cfg_eth_mode" != "bridge" ]; then
+	[ -x /usr/libexec/u60-eth-bridge.sh ] && /usr/libexec/u60-eth-bridge.sh leave >/dev/null 2>&1 || :
 fi
 
 # 3. Resolve IPA hardware pipes & virtual RMNET / RMNET_ETH mux device
@@ -351,6 +366,11 @@ if [ -x /usr/sbin/u60-sim ]; then
 				;;
 		esac
 	done
+	if [ "$SUB" = "2" ]; then
+		/usr/sbin/u60-sim sync-dds internal >/dev/null 2>&1 || log "Warning: DSD DDS sync to internal (sub=2) did not confirm"
+	elif [ "$SUB" = "1" ]; then
+		/usr/sbin/u60-sim sync-dds external >/dev/null 2>&1 || log "Warning: DSD DDS sync to external (sub=1) did not confirm"
+	fi
 fi
 PROFILE=1
 [ "$SUB" = "2" ] && PROFILE=0
@@ -511,10 +531,6 @@ if [ -n "${IPV6_MTU:-}" ] && [ "${IPV6_MTU:-0}" -ge 1280 ] 2>/dev/null && [ "$IP
 fi
 
 if [ "$IP_FAM" = "12" ] || [ "${PDU_TYPE:-}" = "Ethernet" ]; then
-	sysctl -qw net.ipv6.conf.rmnet_eth0.disable_ipv6=0 2>/dev/null || :
-	sysctl -qw net.ipv6.conf.rmnet_eth0.accept_ra=2 2>/dev/null || :
-	ip link set dev rmnet_eth0 mtu "$mtu" up
-	[ -x /usr/libexec/u60-perf-tune.sh ] && /usr/libexec/u60-perf-tune.sh runtime >/dev/null 2>&1 || :
 	old_pfx="$(uci -q get network.lan.ip6prefix 2>/dev/null || :)"
 	if [ -n "$old_pfx" ]; then
 		uci -q delete network.lan.ip6prefix || :
@@ -523,13 +539,28 @@ if [ "$IP_FAM" = "12" ] || [ "${PDU_TYPE:-}" = "Ethernet" ]; then
 	while ip -6 rule show 2>/dev/null | grep -q 'iif br-lan unreachable'; do
 		ip -6 rule del pref 4200000000 2>/dev/null || break
 	done
-	/etc/init.d/odhcpd restart >/dev/null 2>&1 || :
-	if [ -x /sbin/udhcpc ] && [ -f /usr/share/udhcpc/default.script ]; then
-		/sbin/udhcpc -i rmnet_eth0 -p /tmp/run/udhcpc-rmnet_eth0.pid \
-			-s /usr/share/udhcpc/default.script -f -t 5 -T 3 -A 15 -R >/dev/null 2>&1 &
-		ETH_DHCP_PID=$!
+	if [ "$cfg_eth_mode" = "bridge" ]; then
+		[ -x /usr/libexec/u60-perf-tune.sh ] && /usr/libexec/u60-perf-tune.sh runtime >/dev/null 2>&1 || :
+		if [ -x /usr/libexec/u60-eth-bridge.sh ]; then
+			/usr/libexec/u60-eth-bridge.sh enter "$mtu" || log "u60-eth-bridge enter warning"
+		fi
+		printf 'ETH_MODE=bridge\n' >> "$STATE_FILE" 2>/dev/null || :
+		log "Ethernet PDU session UP on rmnet_eth0 in L2 transparent bridge mode (PDH=${PDH4:-0} mtu=$mtu)"
+	else
+		[ -x /usr/libexec/u60-eth-bridge.sh ] && /usr/libexec/u60-eth-bridge.sh leave >/dev/null 2>&1 || :
+		sysctl -qw net.ipv6.conf.rmnet_eth0.disable_ipv6=0 2>/dev/null || :
+		sysctl -qw net.ipv6.conf.rmnet_eth0.accept_ra=2 2>/dev/null || :
+		ip link set dev rmnet_eth0 mtu "$mtu" up
+		[ -x /usr/libexec/u60-perf-tune.sh ] && /usr/libexec/u60-perf-tune.sh runtime >/dev/null 2>&1 || :
+		/etc/init.d/odhcpd restart >/dev/null 2>&1 || :
+		if [ -x /sbin/udhcpc ] && [ -f /usr/share/udhcpc/default.script ]; then
+			/sbin/udhcpc -i rmnet_eth0 -p /tmp/run/udhcpc-rmnet_eth0.pid \
+				-s /usr/share/udhcpc/default.script -f -t 5 -T 3 -A 15 -R >/dev/null 2>&1 &
+			ETH_DHCP_PID=$!
+		fi
+		printf 'ETH_MODE=router\n' >> "$STATE_FILE" 2>/dev/null || :
+		log "Ethernet PDU session UP on rmnet_eth0 in L3 router mode (PDH=${PDH4:-0} mtu=$mtu)"
 	fi
-	log "Ethernet PDU session UP on rmnet_eth0 (PDH=${PDH4:-0} mtu=$mtu)"
 else
 ip link set dev rmnet_data0 mtu "$mtu" up
 # Apply sdxpinn dual-stage RPS (8/6), IPAv5.5 hardware offloads (rx-gro-hw, GSO, csum), fq_codel ECN & GRO batching
@@ -685,18 +716,20 @@ if ! grep -q '^# u60-repeater$' "$RESOLV_AUTO" 2>/dev/null; then
 	cp -f "/tmp/resolv.conf.d/resolv.conf.5g" "$RESOLV_AUTO"
 fi
 fi # end non-Ethernet L3 IP configuration
-/usr/libexec/mihomo-tproxy.sh clean >/dev/null 2>&1 || :
-/etc/init.d/firewall reload >/dev/null 2>&1 || :
-if [ -x /etc/init.d/openclash ] && [ "$(uci -q get openclash.config.enable 2>/dev/null)" = "1" ]; then
-	if pidof clash clash_meta mihomo >/dev/null 2>&1; then
-		[ -x /etc/openclash/custom/openclash_custom_firewall_rules.sh ] && \
-			/etc/openclash/custom/openclash_custom_firewall_rules.sh --no-sync >/dev/null 2>&1 || :
-	elif [ ! -f /tmp/u60-oc-paused-sleep ]; then
-		/etc/init.d/openclash restart >/dev/null 2>&1 &
+if [ "$IP_FAM" != "12" ] || [ "$cfg_eth_mode" != "bridge" ]; then
+	/usr/libexec/mihomo-tproxy.sh clean >/dev/null 2>&1 || :
+	/etc/init.d/firewall reload >/dev/null 2>&1 || :
+	if [ -x /etc/init.d/openclash ] && [ "$(uci -q get openclash.config.enable 2>/dev/null)" = "1" ]; then
+		if pidof clash clash_meta mihomo >/dev/null 2>&1; then
+			[ -x /etc/openclash/custom/openclash_custom_firewall_rules.sh ] && \
+				/etc/openclash/custom/openclash_custom_firewall_rules.sh --no-sync >/dev/null 2>&1 || :
+		elif [ ! -f /tmp/u60-oc-paused-sleep ]; then
+			/etc/init.d/openclash restart >/dev/null 2>&1 &
+		fi
+	elif [ -x /usr/libexec/mihomo-tproxy.sh ] && pidof mihomo >/dev/null 2>&1; then
+		grep -qE '^[[:space:]]*tproxy-port:' /etc/mihomo/config.yaml 2>/dev/null && \
+			/usr/libexec/mihomo-tproxy.sh setup >/dev/null 2>&1 || :
 	fi
-elif [ -x /usr/libexec/mihomo-tproxy.sh ] && pidof mihomo >/dev/null 2>&1; then
-	grep -qE '^[[:space:]]*tproxy-port:' /etc/mihomo/config.yaml 2>/dev/null && \
-		/usr/libexec/mihomo-tproxy.sh setup >/dev/null 2>&1 || :
 fi
 
 if [ -n "${CUR_IPA_IFIDX:-}" ] && [ "$CUR_IPA_IFIDX" != "0" ]; then

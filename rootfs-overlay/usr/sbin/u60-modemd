@@ -3323,6 +3323,9 @@ function build_full_state(ui_active) {
 	let cfg_pdp  = (raw_pdp == 'IPV4' || raw_pdp == 'IP') ? 'IP'
 		: ((raw_pdp == 'IPV6') ? 'IPV6'
 		: ((raw_pdp == 'ETHERNET' || raw_pdp == 'ETH') ? 'Ethernet' : 'IPV4V6'));
+	let raw_eth_mode = lc(trim('' + (apn_obj.eth_mode || 'router')));
+	let cfg_eth_mode = (cfg_pdp == 'Ethernet' && (raw_eth_mode == 'bridge' || raw_eth_mode == 'l2')) ? 'bridge' : 'router';
+	let eth_bridge_active = !!fs.stat('/tmp/run/u60-eth-bridge.active');
 
 	// Screen config
 	let sconf = read_first('/data/openwrt-custom/state/screen.conf', '');
@@ -3517,6 +3520,8 @@ function build_full_state(ui_active) {
 		apn_mode,
 		cfg_apn,
 		cfg_pdp,
+		cfg_eth_mode,
+		eth_bridge_active,
 		imei: cached_slow.imei,
 		imei2: cached_slow.imei2,
 		wan_ipv4: wan_v4 || '--',
@@ -3613,6 +3618,8 @@ function build_full_state(ui_active) {
 			apn_mode,
 			cfg_apn,
 			cfg_pdp,
+			cfg_eth_mode,
+			eth_bridge_active,
 			lte_bands: cached_slow.lte_bands,
 			nr_sa_bands: cached_slow.nr_sa_bands,
 			nr_nsa_bands: cached_slow.nr_nsa_bands,
@@ -3628,6 +3635,8 @@ function build_full_state(ui_active) {
 		wan: {
 			iface: wan_if,
 			pdu_type: env5g.pdu_type || cfg_pdp,
+			eth_mode: cfg_eth_mode,
+			bridge_active: eth_bridge_active,
 			up: length(wan_v4) > 0 || length(wan_v6) > 0 || (env5g.pdu_type == 'Ethernet' && env5g.ready),
 			ipv4: wan_v4,
 			ipv6: wan_v6,

@@ -10,6 +10,7 @@ var MODULE_DESC_ZH = {
 	'nft_fib_inet': 'nftables inet 表 FIB 路由反向路径匹配模块',
 	'macvlan': 'MACVLAN 虚拟网络接口驱动',
 	'r8152': 'Realtek RTL8152 / RTL8153 / RTL8156 USB 以太网卡驱动',
+	'r8152_rtl': 'Realtek RTL8152 / RTL8153 / RTL8156 USB 以太网卡驱动（原厂签名模块）',
 	'usbserial': 'USB 转串口核心框架驱动',
 	'usb_wwan': 'USB 蜂窝通信模组串口传输层驱动',
 	'option': 'USB 蜂窝调制解调器与调试串口驱动',

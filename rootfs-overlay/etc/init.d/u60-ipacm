@@ -40,6 +40,7 @@ seed_openclash_cn_fastpath() {
 
 start_service() {
 	[ -f "$DISABLED_FLAG" ] && return 0
+	[ -x /usr/libexec/u60-eth-bridge.sh ] && /usr/libexec/u60-eth-bridge.sh is-enabled && return 0
 	ipa_hw_supported || return 0
 
 	seed_openclash_cn_fastpath
