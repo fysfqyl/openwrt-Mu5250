@@ -178,62 +178,31 @@ jobs:
           set -euo pipefail
           python3 custom/verify-bundle.py
 
-      - name: 生成中文 Release Notes
+      - name: 生成中文 Release Notes（含与上一版对比的更新说明）
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          source build/custom-meta.env
           UPSTREAM_SHA="${{ needs.sync.outputs.upstream_sha }}"
           if [ -z "$UPSTREAM_SHA" ]; then
             git remote add upstream https://github.com/Jack-bin183/openwrt-Mu5250.git 2>/dev/null || true
-            git fetch --depth 1 upstream main >/dev/null 2>&1 || true
+            git fetch --depth 50 upstream main >/dev/null 2>&1 || true
             UPSTREAM_SHA="$(git rev-parse upstream/main 2>/dev/null || git rev-parse HEAD)"
           fi
+          HEAD_SHA="$(git rev-parse HEAD)"
           OC_SHA="$(cat build/openclash.version 2>/dev/null || echo 'unknown')"
-          PKG_SHA256="$(awk '{print $1}' dist/u60pro-openwrt-25.12.6-universal.tar.gz.sha256)"
-          PKG_SIZE_MB="$(awk -v s="$(wc -c < dist/u60pro-openwrt-25.12.6-universal.tar.gz)" 'BEGIN {printf "%.2f MiB", s/1048576}')"
-          BUILD_TIME_CN="$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S CST')"
 
-          cat > build/release-notes.md <<EOF
-          ## ZTE U60 Pro (MU5250) 定制 OpenWrt 25.12.6 云编译构建
-
-          - **构建时间**：${BUILD_TIME_CN}
-          - **本仓提交**：\`$(git rev-parse --short=8 HEAD)\`
-          - **源仓库基准**：[\`Jack-bin183/openwrt-Mu5250@${UPSTREAM_SHA:0:8}\`](https://github.com/Jack-bin183/openwrt-Mu5250/commit/${UPSTREAM_SHA})
-          - **OpenClash 源码**：[\`vernesong/OpenClash@dev (${OC_SHA:0:8})\`](https://github.com/vernesong/OpenClash/commit/${OC_SHA})
-          - **内置 OpenClash dev 配套 Meta 内核**：\`${CORE_VERSION}\`（\`vernesong/OpenClash@${CORE_REF} dev/meta/clash-linux-arm64.tar.gz\`，二进制 SHA256: \`${CORE_SHA256:0:16}...\`）
-          - **内置安装包体积**：${PKG_SIZE_MB}
-          - **安装包 SHA256**：\`${PKG_SHA256}\`
-
-          ### 本次构建已生效的定制项（均已通过终验脚本断言）
-
-          1. **TCP 缓冲区甜点档**（\`99-u60-perf.conf\` 与 \`u60-perf-tune.sh\` 双重对齐）：
-             - \`tcp_rmem = 4096 131072 16777216\`（接收 16 MB 满速）
-             - \`tcp_wmem = 4096 131072 8388608\`（发送 8 MB）
-             - \`tcp_limit_output_bytes = 524288\`（512 KB）
-             - \`tcp_notsent_lowat = 131072\`（128 KB）
-          2. **纯净官方 OpenClash**：
-             - 已彻底移除源仓库 DNS 覆写脚本与自定义防火墙脚本，解除开机强制还原与 \`u60-ipacm\` 静默改写；
-             - 升级旧固件时自动识别并清理源仓库残留脚本，还原为官方空白模板。
-          3. **MetaCubeX 4 大完整版 Geo 数据库预置**（UTC \`${GEO_BUILD_UTC}\`，UCI 订阅源为 \`testingcf.jsdelivr.net\` CF 加速全量版）：
-             - \`Country.mmdb\`：\`${COUNTRY_SHA256:0:16}...\`
-             - \`GeoIP.dat\`：\`${GEOIP_SHA256:0:16}...\`
-             - \`GeoSite.dat\`：\`${GEOSITE_SHA256:0:16}...\`
-             - \`ASN.mmdb\`：\`${ASN_SHA256:0:16}...\`
-
-          ### 刷入 / 保留配置升级命令
-
-          #### 方式一：局域网 HTTP 刷入（推荐）
-          将本 Release 的 \`u60pro-openwrt-25.12.6-universal.tar.gz\`、\`.sha256\`、\`u60-install.sh\` 下载到电脑同一目录，执行 \`python3 -m http.server 8000\`，在 U60 Pro WebSSH 运行：
-          \`\`\`sh
-          U="http://192.168.0.x:8000" && wget -qO- "\$U/u60-install.sh" | sh -s -- --base-url "\$U"
-          \`\`\`
-
-          #### 方式二：离线文件刷入
-          将安装包与 \`u60-install.sh\` 传至设备 \`/data/\` 目录后运行：
-          \`\`\`sh
-          sh /data/u60-install.sh --file /data/u60pro-openwrt-25.12.6-universal.tar.gz
-          \`\`\`
-          EOF
+          python3 custom/generate-release-notes.py \
+            --repo "${GITHUB_REPOSITORY}" \
+            --tag "${{ steps.meta.outputs.tag }}" \
+            --upstream-repo "Jack-bin183/openwrt-Mu5250" \
+            --upstream-sha "${UPSTREAM_SHA}" \
+            --head-sha "${HEAD_SHA}" \
+            --oc-sha "${OC_SHA}" \
+            --oc-branch "dev" \
+            --meta-file "build/custom-meta.env" \
+            --dist-dir "dist" \
+            --output "build/release-notes.md"
 
       - name: 发布至 GitHub Releases
         env:
