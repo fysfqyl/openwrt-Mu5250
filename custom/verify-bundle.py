@@ -61,7 +61,7 @@ def main() -> int:
     print(f"[OK] 产物 SHA256 一致: {actual_sha}")
 
     with tarfile.open(TAR_PATH, "r:gz") as tf:
-        # 2. 校验 Mihomo 内核二进制与软链
+        # 2. 校验 OpenClash 默认 Meta 内核二进制与软链
         mihomo_m = get_member(tf, "rootfs/usr/bin/mihomo")
         if mihomo_m is None or not mihomo_m.isfile() or mihomo_m.size < 5_000_000:
             fail("rootfs/usr/bin/mihomo 缺失或体积异常")
@@ -73,7 +73,7 @@ def main() -> int:
         clash_meta_m = get_member(tf, "rootfs/etc/openclash/core/clash_meta")
         if clash_meta_m is None or not clash_meta_m.issym() or clash_meta_m.linkname != "/usr/bin/mihomo":
             fail("rootfs/etc/openclash/core/clash_meta 未正确软链至 /usr/bin/mihomo")
-        print(f"[OK] Mihomo 内核与软链校验通过 ({mihomo_m.size / 1048576:.2f} MiB)")
+        print(f"[OK] OpenClash dev 配套 Meta 内核与软链校验通过 ({mihomo_m.size / 1048576:.2f} MiB)")
 
         # 3. 校验 4 个完整版 MetaCubeX Geo 数据库与 stamp
         geo_checks = {
@@ -96,6 +96,7 @@ def main() -> int:
         for needle in [
             "option enable '0'",
             "option core_version 'linux-arm64'",
+            "option release_branch 'dev'",
             "option geo_custom_url 'https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb'",
             "option geoip_custom_url 'https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat'",
             "option geosite_custom_url 'https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat'",

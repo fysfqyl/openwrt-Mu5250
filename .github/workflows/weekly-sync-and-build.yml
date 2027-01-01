@@ -15,8 +15,8 @@ on:
           - sync-and-build
           - sync-only
           - build-only
-      mihomo_version:
-        description: '指定 Mihomo 版本（留空则自动拉取 MetaCubeX/mihomo 最新正式版 Release）'
+      core_ref:
+        description: '指定 OpenClash core 分支 ref/SHA（留空则拉取 vernesong/OpenClash@core dev/meta 最新配套内核）'
         required: false
         default: ''
         type: string
@@ -144,10 +144,10 @@ jobs:
           restore-keys: |
             u60-openwrt-dl-
 
-      - name: 注入零冲突定制配置并预置 Mihomo 内核与 MetaCubeX Geo 数据库
+      - name: 注入零冲突定制配置并预置 OpenClash dev 配套 Meta 内核与 MetaCubeX Geo 数据库
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MIHOMO_VERSION: ${{ inputs.mihomo_version || '' }}
+          OPENCLASH_CORE_REF: ${{ inputs.core_ref || 'core' }}
         run: |
           set -euo pipefail
           bash custom/apply-custom.sh
@@ -199,8 +199,8 @@ jobs:
           - **构建时间**：${BUILD_TIME_CN}
           - **本仓提交**：\`$(git rev-parse --short=8 HEAD)\`
           - **源仓库基准**：[\`Jack-bin183/openwrt-Mu5250@${UPSTREAM_SHA:0:8}\`](https://github.com/Jack-bin183/openwrt-Mu5250/commit/${UPSTREAM_SHA})
-          - **OpenClash 源码**：[\`vernesong/OpenClash@master (${OC_SHA:0:8})\`](https://github.com/vernesong/OpenClash/commit/${OC_SHA})
-          - **内置 Mihomo 内核**：\`${MIHOMO_TAG}\`（\`linux-arm64\`，SHA256: \`${MIHOMO_SHA256:0:16}...\`）
+          - **OpenClash 源码**：[\`vernesong/OpenClash@dev (${OC_SHA:0:8})\`](https://github.com/vernesong/OpenClash/commit/${OC_SHA})
+          - **内置 OpenClash dev 配套 Meta 内核**：\`${CORE_VERSION}\`（\`vernesong/OpenClash@${CORE_REF} dev/meta/clash-linux-arm64.tar.gz\`，二进制 SHA256: \`${CORE_SHA256:0:16}...\`）
           - **内置安装包体积**：${PKG_SIZE_MB}
           - **安装包 SHA256**：\`${PKG_SHA256}\`
 

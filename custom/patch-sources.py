@@ -231,7 +231,7 @@ def patch_build_from_source() -> None:
     if not path.is_file():
         fail(f"缺少文件: {path}")
     txt = path.read_text(encoding="utf-8")
-    if "[U60-CUSTOM] OpenClash master" in txt:
+    if "[U60-CUSTOM] OpenClash dev" in txt:
         print("[OK] build-from-source.sh 已处理，跳过重复注入")
         return
 
@@ -255,7 +255,7 @@ def patch_build_from_source() -> None:
         fail("build-from-source.sh 未找到 OpenWrt git clone 段落")
     txt = txt.replace(old_clone_openwrt, new_clone_openwrt, 1)
 
-    # 2. 显式锁定 vernesong/OpenClash master 官方稳定分支，并记录 OpenClash commit SHA
+    # 2. 显式锁定 vernesong/OpenClash dev 官方开发分支，并记录 OpenClash commit SHA
     old_oc_block = (
         '    if [ ! -d package/openclash/luci-app-openclash ] && [ ! -d package/luci-app-openclash ]; then\n'
         '        if git clone --depth 1 --filter=blob:none --sparse https://github.com/vernesong/OpenClash.git package/openclash; then\n'
@@ -267,13 +267,13 @@ def patch_build_from_source() -> None:
         '    fi\n'
     )
     new_oc_block = (
-        '    # [U60-CUSTOM] OpenClash master 官方稳定分支\n'
+        '    # [U60-CUSTOM] OpenClash dev 官方开发分支\n'
         '    if [ ! -d package/openclash/luci-app-openclash ] && [ ! -d package/luci-app-openclash ]; then\n'
-        '        if git clone --depth 1 -b master --filter=blob:none --sparse https://github.com/vernesong/OpenClash.git package/openclash; then\n'
+        '        if git clone --depth 1 -b dev --filter=blob:none --sparse https://github.com/vernesong/OpenClash.git package/openclash; then\n'
         '            git -C package/openclash sparse-checkout set luci-app-openclash\n'
         '        else\n'
         '            rm -rf package/openclash\n'
-        '            git clone --depth 1 -b master https://github.com/vernesong/OpenClash.git package/openclash\n'
+        '            git clone --depth 1 -b dev https://github.com/vernesong/OpenClash.git package/openclash\n'
         '        fi\n'
         '    fi\n'
         '    if [ -d package/openclash/.git ]; then\n'
@@ -295,7 +295,7 @@ def patch_build_from_source() -> None:
     txt = txt.replace(old_mihomo_warn, new_mihomo_err, 1)
 
     path.write_text(txt, encoding="utf-8", newline="\n")
-    print("[OK] 已改造 scripts/build-from-source.sh（锁定 OpenClash master + dl 缓存 + 强制内核校验）")
+    print("[OK] 已改造 scripts/build-from-source.sh（锁定 OpenClash dev + dl 缓存 + 强制内核校验）")
 
 
 def patch_package_installer() -> None:
@@ -335,6 +335,7 @@ def patch_package_installer() -> None:
         _oc_updates = {
             "enable": "0",
             "core_version": "linux-arm64",
+            "release_branch": "dev",
             "geo_custom_url": "__GEO_MMDB_URL__",
             "geoip_custom_url": "__GEO_IP_URL__",
             "geosite_custom_url": "__GEO_SITE_URL__",
